@@ -1,0 +1,22 @@
+# IDE / editors
+.idea/
+.vscode/
+*.swp
+
+# Build artifacts
+/bin/
+*.exe
+*.test
+*.out
+coverage.*
+
+# Go vendor (library repos usually don't commit it)
+vendor/
+
+# Local test data and OCR outputs (not part of the library)
+output/
+output1/
+out/
+*.pdf
+result.json
+result_*.json
