@@ -209,7 +209,7 @@ func TestWaitDoneAndSave(t *testing.T) {
 				io.WriteString(w, `{"data":{"state":"done","extractProgress":{"totalPages":2,"extractedPages":2,"startTime":"2024-01-01T00:00:00Z","endTime":"2024-01-01T00:01:00Z"},"resultUrl":{"jsonUrl":"`+srv.URL+`/result.jsonl"}}}`)
 			}
 		case "/result.jsonl":
-			io.WriteString(w, `{"result":{"layoutParsingResults":[{"markdown":{"text":"# Page One","images":{"fig/1.png":"`+srv.URL+`/img/1.png"}},"outputImages":{"page1":"`+srv.URL+`/img/2.png"},"prunedResult":{"parsing_res_list":[{"block_label":"doc_title","block_content":"Page One","block_bbox":[0,0,10,10]},{"block_label":"text","block_content":"hello"}]}}]}}`)
+			io.WriteString(w, `{"result":{"layoutParsingResults":[{"markdown":{"text":"# Page One","images":{"fig/1.png":"`+srv.URL+`/img/1.png"}},"outputImages":{"page1":"`+srv.URL+`/img/2.png"},"inputImage":"`+srv.URL+`/input/0.jpg","prunedResult":{"parsing_res_list":[{"block_label":"doc_title","block_content":"Page One","block_bbox":[0,0,10,10]},{"block_label":"text","block_content":"hello"}]}}]}}`)
 		case "/img/1.png":
 			io.WriteString(w, "PNGDATA1")
 		case "/img/2.png":
@@ -246,6 +246,9 @@ func TestWaitDoneAndSave(t *testing.T) {
 	}
 	if u := page.MarkdownImageURLs["fig/1.png"]; u != srv.URL+"/img/1.png" {
 		t.Errorf("markdown image url = %q", u)
+	}
+	if page.InputImageURL != srv.URL+"/input/0.jpg" {
+		t.Errorf("input image url = %q", page.InputImageURL)
 	}
 	if len(page.Blocks) != 2 {
 		t.Fatalf("blocks = %d, want 2", len(page.Blocks))
@@ -354,7 +357,7 @@ func TestClone(t *testing.T) {
 // result JSONL line is mapped onto Block{Label, Content}, in order, and that
 // only those two fields are kept (raw geometry/id fields are dropped).
 func TestBlocksParsing(t *testing.T) {
-	jsonl := `{"result":{"layoutParsingResults":[{"markdown":{"text":"page md","images":{}},"prunedResult":{"parsing_res_list":[{"block_label":"number","block_content":"1878","block_bbox":[174,117,219,136],"block_id":0,"block_order":null,"group_id":0,"global_block_id":0,"global_group_id":0,"block_polygon_points":[[174,117],[218,117]]},{"block_label":"header","block_content":"Journal of Chinese Medicinal Materials 2025","block_id":1,"block_order":null},{"block_label":"paragraph_title","block_content":"·栽培与饲养·","block_id":2,"block_order":1},{"block_label":"text","block_content":"正文内容……","block_id":3,"block_order":2},{"block_label":"custom_future_label","block_content":"raw passthrough","block_id":4}]}},{"markdown":{"text":"page 2 md","images":{}},"prunedResult":{"parsing_res_list":[{"block_label":"table","block_content":"| a | b |","block_id":0}]}}]}}`
+	jsonl := `{"result":{"layoutParsingResults":[{"markdown":{"text":"page md","images":{}},"inputImage":"https://example.com/input/0.jpg","prunedResult":{"parsing_res_list":[{"block_label":"number","block_content":"1878","block_bbox":[174,117,219,136],"block_id":0,"block_order":null,"group_id":0,"global_block_id":0,"global_group_id":0,"block_polygon_points":[[174,117],[218,117]]},{"block_label":"header","block_content":"Journal of Chinese Medicinal Materials 2025","block_id":1,"block_order":null},{"block_label":"paragraph_title","block_content":"·栽培与饲养·","block_id":2,"block_order":1},{"block_label":"text","block_content":"正文内容……","block_id":3,"block_order":2},{"block_label":"custom_future_label","block_content":"raw passthrough","block_id":4}]}},{"markdown":{"text":"page 2 md","images":{}},"prunedResult":{"parsing_res_list":[{"block_label":"table","block_content":"| a | b |","block_id":0}]}}]}}`
 
 	// Parse through the same path the library uses (a one-line JSONL file).
 	c := NewClient("test-token")
@@ -367,6 +370,9 @@ func TestBlocksParsing(t *testing.T) {
 	}
 
 	p0 := result.Pages[0]
+	if p0.InputImageURL != "https://example.com/input/0.jpg" {
+		t.Errorf("page 0 input image url = %q", p0.InputImageURL)
+	}
 	if len(p0.Blocks) != 5 {
 		t.Fatalf("page 0 blocks = %d, want 5", len(p0.Blocks))
 	}
@@ -386,6 +392,10 @@ func TestBlocksParsing(t *testing.T) {
 	p1 := result.Pages[1]
 	if len(p1.Blocks) != 1 || p1.Blocks[0] != (Block{Label: BlockLabelTable, Content: "| a | b |"}) {
 		t.Errorf("page 1 blocks = %+v", p1.Blocks)
+	}
+	// inputImage is nullable/optional per the API: absent -> empty string.
+	if p1.InputImageURL != "" {
+		t.Errorf("page 1 input image url = %q, want empty (field absent)", p1.InputImageURL)
 	}
 	// Raw geometry/id fields must not leak into the processed struct.
 	if p0.Blocks[0].Label == "" && p0.Blocks[0].Content == "" {

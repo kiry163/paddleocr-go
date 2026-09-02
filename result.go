@@ -46,6 +46,11 @@ type PageResult struct {
 	MarkdownImageURLs map[string]string
 	// OutputImageURLs maps the output image name to its download URL.
 	OutputImageURLs map[string]string
+	// InputImageURL is the page's input image: the JPEG image that was fed to
+	// the OCR model for this page. The server returns it as a pre-signed URL
+	// (URL-return mode); when URL-return mode is disabled it carries
+	// Base64-encoded image data instead. Empty when the field is absent/null.
+	InputImageURL string
 	// Blocks is the block-level view of the page (prunedResult.parsing_res_list),
 	// in document order. Each Block keeps only the label and the content.
 	Blocks []Block
@@ -60,6 +65,9 @@ type jsonlLine struct {
 				Images map[string]string `json:"images"`
 			} `json:"markdown"`
 			OutputImages map[string]string `json:"outputImages"`
+			// InputImage is the page input image (URL or Base64 string),
+			// sibling of Markdown and PrunedResult.
+			InputImage string `json:"inputImage"`
 			// PrunedResult carries the block-level parsing data; it sits at
 			// the same level as Markdown within each layoutParsingResults
 			// element.
@@ -107,6 +115,7 @@ func (c *Client) parseJSONL(content []byte, jobID string) (*JobResult, error) {
 				MarkdownText:      lpr.Markdown.Text,
 				MarkdownImageURLs: lpr.Markdown.Images,
 				OutputImageURLs:   lpr.OutputImages,
+				InputImageURL:     lpr.InputImage,
 				Blocks:            lpr.PrunedResult.ParsingResList,
 			})
 		}
