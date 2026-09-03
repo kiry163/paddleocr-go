@@ -1,24 +1,30 @@
 # paddleocr-go
 
-Go client for the [PaddleOCR-VL](https://paddleocr.aistudio-app.com/) async OCR API
-(`https://paddleocr.aistudio-app.com/api/v2/ocr/jobs`).
+Unified Go client for two hosted PaddleOCR-VL parsing services:
 
-A port of the official Python reference client, packaged as a reusable library:
+| Provider | Value | Service |
+|---|---|---|
+| `ProviderPaddleOCR` | `"paddleocr"` | Official PaddleOCR-VL async API — `paddleocr.aistudio-app.com` |
+| `ProviderBaidu` | `"baidu"` | Baidu Cloud document parsing (PaddleOCR-VL) — `aip.baidubce.com` |
 
-- **No implicit disk writes** — results are returned in memory; saving is opt-in via
-  `JobResult.SaveTo(ctx, dir)` with the destination chosen by the caller.
-- **Fully configurable** — API URL, model and API key are passed in; every request
-  parameter (`optionalPayload`) can be tweaked per submission, defaulting to the
-  reference values.
-- **Context-aware** — all calls take `context.Context` for cancellation and deadlines.
-- **Typed errors** — a failed job yields `*JobFailedError` carrying the server message
-  instead of killing the process.
+The two services differ in endpoint, authentication, submit format, polling
+states and result payload. This library normalizes the *flow* — callers only
+pick a provider and pass the matching token; everything else is adapted
+internally. Result *content* stays provider-native: you get the whole markdown,
+a normalized per-page block list, and the provider's original result JSON to
+read any provider-specific detail from.
 
 ## Install
 
 ```bash
 go get github.com/kiry163/paddleocr-go
 ```
+
+## Limits
+
+Local files submitted via `Submit` must be smaller than `MaxFileUploadSize`
+(50 MiB); larger files are rejected locally before any upload happens.
+Remote http(s) URLs are not pre-checked.
 
 ## Quick start
 
@@ -36,119 +42,163 @@ import (
 func main() {
 	ctx := context.Background()
 
-	// The API key is required; everything else has sensible defaults.
-	client := paddleocr.NewClient("your-api-key",
-		paddleocr.WithJobURL(paddleocr.DefaultJobURL), // optional
-		paddleocr.WithModel(paddleocr.DefaultModel),   // optional
-		paddleocr.WithPollInterval(5*time.Second),     // optional
-	)
-
-	// Submit a local file or a remote URL.
-	job, err := client.SubmitFile(ctx, "./doc.pdf")
-	// job, err := client.SubmitURL(ctx, "https://example.com/doc.pdf")
+	// Pick one provider and pass its token.
+	//  - paddleocr: an AI Studio access token
+	//  - baidu:     the permanent token from the Baidu console
+	client, err := paddleocr.NewClient(paddleocr.ProviderPaddleOCR, "your-token")
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Printf("job id: %s\n", job.ID)
 
-	// Poll until the job finishes, with an optional progress callback.
+	// Submit a local file or a remote http(s) URL; transport is auto-detected.
+	job, err := client.Submit(ctx, "./doc.pdf")
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("task id: %s\n", job.ID)
+
+	// Poll until done, with an optional progress callback.
 	result, err := job.Wait(ctx, paddleocr.WithProgress(func(s paddleocr.JobStatus) {
-		fmt.Printf("state: %s, extracted pages: %d/%d\n", s.State, s.ExtractedPages, s.TotalPages)
+		fmt.Printf("state: %s\n", s.State)
 	}))
 	if err != nil {
 		log.Fatal(err)
 	}
 
-	// Work with the structured result in memory...
-	for i, page := range result.Pages {
-		fmt.Printf("page %d markdown:\n%s\n", i, page.MarkdownText)
+	// 1) Whole-document markdown.
+	fmt.Println(result.Markdown)
 
-		// Block-level view: prunedResult.parsing_res_list, keeping only
-		// the label and the content of each block.
+	// 2) Normalized per-page block view (label + content).
+	for _, page := range result.Pages {
 		for _, b := range page.Blocks {
-			fmt.Printf("  [%s] %s\n", b.Label, b.Content)
+			fmt.Printf("page %d [%s] %s\n", page.PageNum, b.Label, b.Content)
 		}
 	}
 
-	// ...or save everything (markdown + images) to a directory of your choice.
-	if err := result.SaveTo(ctx, "./my-output"); err != nil {
-		log.Fatal(err)
-	}
+	// 3) The provider's original result JSON, for anything not in the
+	//    normalized view (image URLs, input images, table cells, ...).
+	fmt.Printf("%s", result.JSON)
 }
 ```
 
-## Tuning request parameters
+Switch provider with `paddleocr.NewClient(paddleocr.ProviderBaidu, "your-token")`
+— no other code change needed.
 
-The request parameters mirror the Python client's `optionalPayload`. Use
-`WithPayloadFunc` to tweak a copy of the defaults for a single submission — the
-client's defaults are never mutated:
-
-```go
-job, err := client.SubmitFile(ctx, "./doc.pdf",
-	paddleocr.WithPayloadFunc(func(p *paddleocr.OptionalPayload) {
-		p.UseSealRecognition = false // turn seals off for this job only
-		p.Temperature = 0.5
-	}),
-)
-```
-
-Or replace the whole set with `WithPayload(paddleocr.OptionalPayload{...})`, or
-change the client-wide defaults at construction time:
+## Result model
 
 ```go
-client := paddleocr.NewClient("key", paddleocr.WithDefaultPayload(myPayload))
-```
+type Result struct {
+	Provider Provider        // which service produced this
+	TaskID   string          // job id / task_id
+	Markdown string          // whole-document markdown
+	Pages    []Page          // normalized pages, in document order
+	JSON     json.RawMessage // provider's original result payload
+}
 
-`DefaultOptionalPayload()` returns the full reference parameter set.
+type Page struct {
+	PageNum int     // 0-based page index
+	Blocks  []Block // label + content, in reading order
+}
 
-## API overview
-
-| Type | Purpose |
-|---|---|
-| `NewClient(token, opts...)` | Create a client. Options: `WithJobURL`, `WithModel`, `WithPollInterval`, `WithHTTPClient`, `WithDefaultPayload` |
-| `(*Client).SubmitFile(ctx, path, opts...)` | Submit a local file (multipart form) |
-| `(*Client).SubmitURL(ctx, url, opts...)` | Submit a remote file URL (JSON body) |
-| `(*Client).DownloadImage(ctx, url)` | Download a result image into memory |
-| `(*Job).Status(ctx)` | Single status query (`JobStatus`) |
-| `(*Job).Wait(ctx, opts...)` | Poll to a terminal state; options: `WithProgress(func(JobStatus))` |
-| `(*JobResult).SaveTo(ctx, dir)` | Download markdown + images into `dir` (layout: `doc_N.md`, referenced images, `name_N.jpg`) |
-| `Block` / `BlockLabel` | Processed block view keeping only `block_label` + `block_content`; see below |
-| `JobFailedError` | Returned when the job ends in the `failed` state |
-
-## Block-level results
-
-Each `PageResult` also carries the block-level view of the page
-(`prunedResult.parsing_res_list`), mapped onto `Block` structs that keep only
-the two fields callers care about — the raw geometry/id fields
-(`block_bbox`, `block_id`, `block_polygon_points`, ...) are dropped:
-
-```go
 type Block struct {
-	Label   BlockLabel `json:"block_label"`
-	Content string     `json:"block_content"`
+	Label   BlockLabel // semantic type (text, doc_title, table, ...)
+	Content string     // text content (empty for non-text blocks)
 }
 ```
 
-`BlockLabel` is a string type with built-in constants for the complete
-PP-DocLayoutV3 label vocabulary used by PaddleOCR-VL (24 labels):
-`BlockLabelAbstract`, `BlockLabelChart`, `BlockLabelDocTitle`,
-`BlockLabelFigureTitle`, `BlockLabelFooter`, `BlockLabelFootnote`,
-`BlockLabelHeader`, `BlockLabelImage`, `BlockLabelNumber`,
-`BlockLabelParagraphTitle`, `BlockLabelReferenceContent`, `BlockLabelTable`,
-`BlockLabelText`, `BlockLabelVisionFootnote`, and the rest of the official set
-(`algorithm`, `aside_text`, `content`, `display_formula`, `footer_image`,
-`formula_number`, `header_image`, `inline_formula`, `reference`, `seal`).
+Deliberately **not** wrapped into typed fields are things like markdown images,
+output images, input images or geometry — the two services shape these
+differently. They stay in `Result.JSON`, read them when you need them:
 
-Labels not in the built-in set still parse fine — they pass through as-is
-(unknown `BlockLabel` values are not rejected).
+- **`ProviderPaddleOCR`**: `Result.JSON` is the result JSONL converted to a
+  JSON array (one element per original line, verbatim). Each page's
+  `layoutParsingResults` element — `markdown.text`, `markdown.images`,
+  `outputImages`, `inputImage`, `prunedResult` — is inside it.
+- **`ProviderBaidu`**: `Result.JSON` is the content of `parse_result_url`,
+  verbatim (`file_name`, `file_id`, `pages[]` with `text`, `layouts`,
+  `tables`, `images`, `meta`).
+
+### Block adaptation
+
+`Page.Blocks` normalizes the two services' block views onto `Block{Label,
+Content}`:
+
+- paddleocr: from each page's `prunedResult.parsing_res_list`
+  (`block_label` / `block_content`).
+- Baidu: from each page's `layouts` (`type` → label, `text` → content).
+  Table/image layout entries usually carry no text — their content is left
+  empty; read `tables[]` / `images[]` from `Result.JSON` for the details.
+
+Unknown labels pass through untouched (`BlockLabel` is a plain string type
+with convenience constants for the common vocabulary).
+
+## Options
+
+Common (`Option`, applied to any provider):
+
+```go
+paddleocr.WithHTTPClient(hc)              // custom *http.Client
+paddleocr.WithPollInterval(5*time.Second)  // poll interval (default 5s)
+paddleocr.WithMarkdown(false)              // skip fetching Result.Markdown (default true; Baidu saves one download)
+```
+
+The endpoint and model are fixed per provider — `ProviderPaddleOCR` always
+uses the official jobs API with `PaddleOCR-VL-1.6`, `ProviderBaidu` always
+uses Baidu's document parsing endpoint. What stays tunable (all
+provider-scoped; using an option on the wrong provider returns an error):
+
+```go
+// ProviderPaddleOCR only
+paddleocr.WithDefaultPayload(p) // default optionalPayload for every submission
+
+// ProviderBaidu only
+paddleocr.WithBaiduParams(paddleocr.BaiduParams{
+	AnalysisChart: paddleocr.Bool(true),
+	MergeTables:   paddleocr.Bool(false),
+})
+paddleocr.WithBaiduFileName("doc.pdf") // default file_name override
+```
+
+Per-submission (`SubmitOption`):
+
+```go
+// ProviderPaddleOCR only: tweak a copy of the client defaults for one job
+job, err := client.Submit(ctx, "./doc.pdf",
+	paddleocr.WithPayloadFunc(func(p *paddleocr.OptionalPayload) {
+		p.Temperature = 0.5
+	}))
+// or replace the whole payload:
+// paddleocr.WithPayload(paddleocr.OptionalPayload{...})
+
+// ProviderBaidu only: override file_name for one job
+job, err := client.Submit(ctx, url,
+	paddleocr.WithFileName("page.pdf"))
+```
+
+## Status & errors
+
+States are normalized: `pending` / `processing` (running) / `done` / `failed`.
+
+- `*APIError` — the service rejected a submit/query (non-200 for paddleocr;
+  non-zero `error_code` for Baidu). Carries code, message, HTTP status.
+- `*JobFailedError` — the job itself failed; carries the server reason
+  (aistudio `errorMsg` / Baidu `task_error`).
+
+```go
+result, err := job.Wait(ctx)
+var jfe *paddleocr.JobFailedError
+if errors.As(err, &jfe) {
+	fmt.Println(jfe.Msg)
+}
+```
 
 ## Command-line demo
 
-The repository ships a CLI demo mirroring the original Python script:
-
 ```bash
-go run ./example -token <api key> -file ./doc.pdf -output ./out
-go run ./example -token <api key> -file https://example.com/doc.pdf
+go run ./example -provider paddleocr -token <token> -file ./doc.pdf
+go run ./example -provider baidu -token <token> -file https://example.com/doc.pdf
+go run ./example -provider baidu -token <token> -file ./doc.pdf -output ./out
+# writes out/doc.md (markdown) and out/doc.json (raw result JSON)
 ```
 
 ## Tests
@@ -157,6 +207,6 @@ go run ./example -token <api key> -file https://example.com/doc.pdf
 go test ./...
 ```
 
-The test suite uses `httptest` and covers both submission modes, payload
-overrides, the full poll/done/save flow, the failed state, and context
-cancellation — no network access required.
+The suite uses `httptest` and covers both providers end to end (submit
+formats, polling state normalization, result normalization, JSON passthrough,
+failures, cancellation) — no network access required.

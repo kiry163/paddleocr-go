@@ -1,11 +1,13 @@
 package paddleocr
 
-// BlockLabel is the semantic type of an OCR block as reported by the layout
-// model. The constants below cover the complete label vocabulary of the
-// PP-DocLayoutV3 layout model used by PaddleOCR-VL.
+// BlockLabel is the semantic type of an OCR block. The constants below cover
+// the label vocabulary of the PP-DocLayoutV3 layout model used by PaddleOCR-VL
+// on both supported services (AI Studio async API and Baidu Cloud document
+// parsing). Unknown labels produced by a service pass through unmodified.
 type BlockLabel string
 
-// The complete set of PP-DocLayoutV3 block labels (PaddleOCR-VL).
+// The PP-DocLayoutV3 block labels shared by both services. Baidu additionally
+// reports "vertical_text" (vertical text lines), which is covered here too.
 const (
 	BlockLabelAbstract         BlockLabel = "abstract"
 	BlockLabelAlgorithm        BlockLabel = "algorithm"
@@ -30,15 +32,20 @@ const (
 	BlockLabelSeal             BlockLabel = "seal"
 	BlockLabelTable            BlockLabel = "table"
 	BlockLabelText             BlockLabel = "text"
+	BlockLabelVerticalText     BlockLabel = "vertical_text"
 	BlockLabelVisionFootnote   BlockLabel = "vision_footnote"
 )
 
-// Block is the processed view of one parsed OCR block. It keeps only the two
-// fields callers care about — the block label and its content — and drops the
-// raw geometry/id fields (block_bbox, block_id, ...) of the API response.
+// Block is a single parsed block of a page. Both services are reduced to the
+// two fields callers rely on: the semantic label and the text content. All
+// provider-specific detail (geometry, ids, image URLs, cell structures, ...)
+// stays available in the raw result JSON and is intentionally not mirrored
+// here.
 type Block struct {
 	// Label is the semantic type of the block (see the BlockLabel constants).
 	Label BlockLabel `json:"block_label"`
-	// Content is the parsed text content of the block.
+	// Content is the text content of the block. For non-text blocks (image,
+	// chart, ...) the services usually report no text; the content is then
+	// empty and can be read from the raw result JSON.
 	Content string `json:"block_content"`
 }

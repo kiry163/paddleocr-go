@@ -1,7 +1,8 @@
 package paddleocr
 
-// OptionalPayload mirrors the tunable request parameters of the OCR API
-// (the optionalPayload field of the job submission request).
+// OptionalPayload mirrors the tunable request parameters of the aistudio
+// async OCR API (the optionalPayload field of the job submission request,
+// ProviderPaddleOCR only).
 //
 // All fields map 1:1 to the JSON keys sent to the server; use
 // DefaultOptionalPayload to obtain the reference defaults and tweak only the
@@ -27,8 +28,7 @@ type OptionalPayload struct {
 	RestructurePages          bool     `json:"restructurePages"`
 }
 
-// DefaultOptionalPayload returns the default request parameters, matching the
-// reference Python client exactly.
+// DefaultOptionalPayload returns the reference request parameters.
 func DefaultOptionalPayload() OptionalPayload {
 	return OptionalPayload{
 		MarkdownIgnoreLabels: []string{
@@ -60,8 +60,7 @@ func DefaultOptionalPayload() OptionalPayload {
 	}
 }
 
-// Clone returns a deep copy of the payload. The client applies per-submission
-// tweaks to a clone, so callers can never mutate the client's defaults.
+// Clone returns a deep copy of the payload.
 func (p OptionalPayload) Clone() OptionalPayload {
 	q := p
 	q.MarkdownIgnoreLabels = append([]string(nil), p.MarkdownIgnoreLabels...)

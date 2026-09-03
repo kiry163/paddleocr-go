@@ -1,11 +1,10 @@
-// Command paddleocr-demo is a CLI demo of the paddleocr library. It mirrors
-// the behavior of the original Python reference client: submit a local file or
-// URL, poll for completion, and save markdown + images into a user-chosen
-// directory.
+// Command paddleocr-demo is a CLI demo of the unified paddleocr library:
+// submit a local file or URL to either supported service, wait for
+// completion, and print the normalized result plus the raw result JSON.
 //
 // Usage:
 //
-//	go run ./example -token <api key> -file <local file path or file url> [-output dir] [-api-url ...] [-model ...]
+//	go run ./example -provider paddleocr|baidu -token <token> -file <local file path or file url> [-output dir]
 package main
 
 import (
@@ -14,18 +13,18 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"strings"
+	"path/filepath"
 
 	"github.com/kiry163/paddleocr-go"
 )
 
 func main() {
 	var (
-		token   = flag.String("token", "", "api key (required)")
+		provider = flag.String("provider", string(paddleocr.ProviderPaddleOCR),
+			"ocr service provider: paddleocr or baidu")
+		token   = flag.String("token", "", "service token (required)")
 		file    = flag.String("file", "", "local file path or file url (required)")
-		output  = flag.String("output", "output", "directory to save markdown and images")
-		apiURL  = flag.String("api-url", paddleocr.DefaultJobURL, "ocr jobs api url")
-		model   = flag.String("model", paddleocr.DefaultModel, "model name")
+		output  = flag.String("output", "", "optional directory to save doc.md and doc.json")
 		pollInt = flag.Duration("poll-interval", paddleocr.DefaultPollInterval, "job polling interval")
 	)
 	flag.Parse()
@@ -35,54 +34,62 @@ func main() {
 		os.Exit(2)
 	}
 
-	client := paddleocr.NewClient(*token,
-		paddleocr.WithJobURL(*apiURL),
-		paddleocr.WithModel(*model),
+	client, err := paddleocr.NewClient(paddleocr.Provider(*provider), *token,
 		paddleocr.WithPollInterval(*pollInt),
 	)
+	if err != nil {
+		log.Fatalf("Failed to create client: %v", err)
+	}
 
-	fmt.Printf("Processing file: %s\n", *file)
+	fmt.Printf("Processing file: %s (provider: %s)\n", *file, *provider)
 	ctx := context.Background()
 
-	var (
-		job *paddleocr.Job
-		err error
-	)
-	if strings.HasPrefix(*file, "http") {
-		job, err = client.SubmitURL(ctx, *file)
-	} else {
-		job, err = client.SubmitFile(ctx, *file)
-	}
+	job, err := client.Submit(ctx, *file)
 	if err != nil {
 		log.Fatalf("Failed to submit job: %v", err)
 	}
-	fmt.Printf("Job submitted successfully. job id: %s\n", job.ID)
+	fmt.Printf("Job submitted successfully. task id: %s\n", job.ID)
 	fmt.Println("Start polling for results")
 
 	result, err := job.Wait(ctx, paddleocr.WithProgress(func(s paddleocr.JobStatus) {
 		switch s.State {
 		case paddleocr.StatePending:
 			fmt.Println("The current status of the job is pending")
-		case paddleocr.StateRunning:
+		case paddleocr.StateProcessing:
 			if s.TotalPages > 0 {
-				fmt.Printf("The current status of the job is running, total pages: %d, extracted pages: %d\n",
+				fmt.Printf("The current status of the job is processing, total pages: %d, extracted pages: %d\n",
 					s.TotalPages, s.ExtractedPages)
 			} else {
-				fmt.Println("The current status of the job is running...")
+				fmt.Println("The current status of the job is processing...")
 			}
-		case paddleocr.StateDone:
-			fmt.Printf("Job completed, successfully extracted pages: %d, start time: %s, end time: %s\n",
-				s.ExtractedPages, s.StartTime, s.EndTime)
-		case paddleocr.StateFailed:
-			fmt.Printf("Job failed, failure reason: %s\n", s.ErrorMsg)
 		}
 	}))
 	if err != nil {
 		log.Fatalf("Job failed: %v", err)
 	}
+	fmt.Printf("Job completed, extracted pages: %d\n", len(result.Pages))
 
-	if err := result.SaveTo(ctx, *output); err != nil {
-		log.Fatalf("Failed to save results: %v", err)
+	fmt.Printf("\nPages: %d, markdown length: %d, raw json length: %d\n",
+		len(result.Pages), len(result.Markdown), len(result.JSON))
+
+	// Normalized per-page block view.
+	for _, page := range result.Pages {
+		fmt.Printf("--- page %d: %d blocks ---\n", page.PageNum, len(page.Blocks))
+		for _, b := range page.Blocks {
+			fmt.Printf("  [%s] %s\n", b.Label, b.Content)
+		}
 	}
-	fmt.Printf("Results saved to %s\n", *output)
+
+	if *output != "" {
+		if err := os.MkdirAll(*output, 0o755); err != nil {
+			log.Fatalf("Failed to create output dir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(*output, "doc.md"), []byte(result.Markdown), 0o644); err != nil {
+			log.Fatalf("Failed to save markdown: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(*output, "doc.json"), result.JSON, 0o644); err != nil {
+			log.Fatalf("Failed to save raw json: %v", err)
+		}
+		fmt.Printf("\nSaved doc.md and doc.json to %s\n", *output)
+	}
 }

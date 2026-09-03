@@ -2,29 +2,32 @@ package paddleocr
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"time"
 )
 
-// Job represents a submitted OCR job. Create one via Client.SubmitFile or
-// Client.SubmitURL, then query or wait on it.
+// Job represents a submitted OCR job. Create one via Client.Submit, then
+// query or wait on it.
 type Job struct {
-	// ID is the server-assigned job id.
+	// ID is the server-assigned task id (aistudio "jobId" / Baidu
+	// "task_id").
 	ID     string
 	client *Client
 }
 
-// JobState is the lifecycle state of a job as reported by the API.
+// JobState is the lifecycle state of a job, normalized across both services.
 type JobState string
 
 const (
+	// StatePending: queued, not picked up yet.
 	StatePending JobState = "pending"
-	StateRunning JobState = "running"
-	StateDone    JobState = "done"
-	StateFailed  JobState = "failed"
+	// StateProcessing: being parsed (aistudio "running" / Baidu
+	// "processing").
+	StateProcessing JobState = "processing"
+	// StateDone: finished successfully (aistudio "done" / Baidu "success").
+	StateDone JobState = "done"
+	// StateFailed: the job failed.
+	StateFailed JobState = "failed"
 )
 
 // JobStatus is a snapshot of a job's state returned by Job.Status and passed
@@ -32,66 +35,20 @@ const (
 type JobStatus struct {
 	State          JobState
 	ErrorMsg       string // set when State == StateFailed
-	TotalPages     int
-	ExtractedPages int
-	StartTime      string // RFC3339 timestamp, set when done
-	EndTime        string // RFC3339 timestamp, set when done
-	JSONURL        string // result JSONL download URL, set when done
-}
-
-type jobQueryResponse struct {
-	Data struct {
-		State           string `json:"state"`
-		ErrorMsg        string `json:"errorMsg"`
-		ExtractProgress *struct {
-			TotalPages     int    `json:"totalPages"`
-			ExtractedPages int    `json:"extractedPages"`
-			StartTime      string `json:"startTime"`
-			EndTime        string `json:"endTime"`
-		} `json:"extractProgress"`
-		ResultURL *struct {
-			JSONURL string `json:"jsonUrl"`
-		} `json:"resultUrl"`
-	} `json:"data"`
+	TotalPages     int    // aistudio only; 0 when the service reports none
+	ExtractedPages int    // aistudio only
+	StartTime      string // RFC3339 timestamp when reported (aistudio only)
+	EndTime        string // RFC3339 timestamp when reported (aistudio only)
 }
 
 // Status queries the current state of the job exactly once.
 func (j *Job) Status(ctx context.Context) (*JobStatus, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, j.client.jobURL+"/"+j.ID, nil)
+	oc, err := j.client.query(ctx, j.ID)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "bearer "+j.client.token)
-
-	resp, err := j.client.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("query job status failed: status %d, body: %s", resp.StatusCode, string(body))
-	}
-
-	var raw jobQueryResponse
-	if err := json.Unmarshal(body, &raw); err != nil {
-		return nil, fmt.Errorf("parse job status response: %w, body: %s", err, string(body))
-	}
-
-	st := &JobStatus{State: JobState(raw.Data.State), ErrorMsg: raw.Data.ErrorMsg}
-	if p := raw.Data.ExtractProgress; p != nil {
-		st.TotalPages = p.TotalPages
-		st.ExtractedPages = p.ExtractedPages
-		st.StartTime = p.StartTime
-		st.EndTime = p.EndTime
-	}
-	if r := raw.Data.ResultURL; r != nil {
-		st.JSONURL = r.JSONURL
-	}
-	return st, nil
+	st := oc.status
+	return &st, nil
 }
 
 // WaitOption customizes Job.Wait.
@@ -111,9 +68,9 @@ func WithProgress(f func(JobStatus)) WaitOption {
 // Wait polls the job until it reaches a terminal state and returns the parsed
 // result. It honors ctx cancellation between polls.
 //
-//   - StateDone   -> downloads and parses the result JSONL into a JobResult
-//   - StateFailed -> returns a *JobFailedError carrying the server error
-func (j *Job) Wait(ctx context.Context, opts ...WaitOption) (*JobResult, error) {
+//   - StateDone   -> downloads the result payload and returns a *Result.
+//   - StateFailed -> returns a *JobFailedError carrying the server error.
+func (j *Job) Wait(ctx context.Context, opts ...WaitOption) (*Result, error) {
 	cfg := waitConfig{}
 	for _, opt := range opts {
 		opt(&cfg)
@@ -125,26 +82,28 @@ func (j *Job) Wait(ctx context.Context, opts ...WaitOption) (*JobResult, error) 
 	}
 
 	for {
-		st, err := j.Status(ctx)
+		oc, err := j.client.query(ctx, j.ID)
 		if err != nil {
 			return nil, err
 		}
 		if cfg.onProgress != nil {
-			cfg.onProgress(*st)
+			cfg.onProgress(oc.status)
 		}
 
-		switch st.State {
+		switch oc.status.State {
 		case StateDone:
-			if st.JSONURL == "" {
-				return nil, fmt.Errorf("job %s done but resultUrl.jsonUrl is empty", j.ID)
-			}
-			return j.client.fetchResult(ctx, st.JSONURL, j.ID)
+			return j.client.fetch(ctx, j.ID, oc)
 		case StateFailed:
-			return nil, &JobFailedError{JobID: j.ID, Msg: st.ErrorMsg}
-		case StatePending, StateRunning, "":
+			msg := oc.status.ErrorMsg
+			if msg == "" {
+				msg = "service did not provide a reason"
+			}
+			return nil, jobFailedErrorf(j.client.provider, j.ID, msg)
+		case StatePending, StateProcessing:
 			// keep polling
 		default:
-			return nil, fmt.Errorf("job %s in unknown state %q", j.ID, st.State)
+			return nil, fmt.Errorf("paddleocr[%s]: job %s in unknown state %q",
+				j.client.provider, j.ID, oc.status.State)
 		}
 
 		timer := time.NewTimer(interval)
@@ -154,5 +113,27 @@ func (j *Job) Wait(ctx context.Context, opts ...WaitOption) (*JobResult, error) 
 			return nil, ctx.Err()
 		case <-timer.C:
 		}
+	}
+}
+
+func (c *Client) query(ctx context.Context, taskID string) (*queryOutcome, error) {
+	switch c.provider {
+	case ProviderPaddleOCR:
+		return c.aistudioQuery(ctx, taskID)
+	case ProviderBaidu:
+		return c.baiduQuery(ctx, taskID)
+	default:
+		return nil, fmt.Errorf("paddleocr: unsupported provider %q", c.provider)
+	}
+}
+
+func (c *Client) fetch(ctx context.Context, taskID string, oc *queryOutcome) (*Result, error) {
+	switch c.provider {
+	case ProviderPaddleOCR:
+		return c.aistudioFetch(ctx, taskID, oc)
+	case ProviderBaidu:
+		return c.baiduFetch(ctx, taskID, oc)
+	default:
+		return nil, fmt.Errorf("paddleocr: unsupported provider %q", c.provider)
 	}
 }
