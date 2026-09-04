@@ -128,11 +128,11 @@ func (c *Client) aistudioSubmitFile(ctx context.Context, path string, cfg submit
 		return "", err
 	}
 
-	status, body, err := c.send(ctx, http.MethodPost, c.aistudio.jobURL,
+	status, body, err := c.requestOnce(ctx, http.MethodPost, c.aistudio.jobURL,
 		map[string]string{
 			"Authorization": "bearer " + c.token,
 			"Content-Type":  w.FormDataContentType(),
-		}, &buf)
+		}, buf.Bytes())
 	if err != nil {
 		return "", err
 	}
@@ -150,11 +150,11 @@ func (c *Client) aistudioSubmitURL(ctx context.Context, fileURL string, cfg subm
 		return "", err
 	}
 
-	status, respBody, err := c.send(ctx, http.MethodPost, c.aistudio.jobURL,
+	status, respBody, err := c.requestOnce(ctx, http.MethodPost, c.aistudio.jobURL,
 		map[string]string{
 			"Authorization": "bearer " + c.token,
 			"Content-Type":  "application/json",
-		}, bytes.NewReader(body))
+		}, body)
 	if err != nil {
 		return "", err
 	}
@@ -192,7 +192,7 @@ func (c *Client) parseAIStudioSubmit(status int, body []byte) (string, error) {
 }
 
 func (c *Client) aistudioQuery(ctx context.Context, taskID string) (*queryOutcome, error) {
-	status, body, err := c.send(ctx, http.MethodGet, c.aistudio.jobURL+"/"+taskID,
+	status, body, err := c.request(ctx, http.MethodGet, c.aistudio.jobURL+"/"+taskID,
 		map[string]string{"Authorization": "bearer " + c.token}, nil)
 	if err != nil {
 		return nil, err

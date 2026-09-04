@@ -44,7 +44,8 @@ type Client struct {
 
 	httpClient   *http.Client
 	pollInterval time.Duration
-	markdown     bool // fetch the whole-document markdown (default true)
+	markdown     bool        // fetch the whole-document markdown (default true)
+	retry        RetryConfig // retry policy for polls and result downloads
 
 	aistudio aistudioConfig
 	baidu    baiduConfig
@@ -73,6 +74,7 @@ func NewClient(provider Provider, token string, opts ...Option) (*Client, error)
 		httpClient:   &http.Client{Timeout: DefaultHTTPTimeout},
 		pollInterval: DefaultPollInterval,
 		markdown:     true,
+		retry:        DefaultRetryConfig(),
 		aistudio:     defaultAIStudioConfig(),
 		baidu:        defaultBaiduConfig(),
 	}

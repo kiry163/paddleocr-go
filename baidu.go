@@ -168,11 +168,11 @@ func strconvBool(v bool) string {
 
 func (c *Client) baiduSubmit(ctx context.Context, form url.Values) (string, error) {
 	body := form.Encode()
-	status, respBody, err := c.send(ctx, http.MethodPost, c.baidu.baseURL+"/task",
+	status, respBody, err := c.requestOnce(ctx, http.MethodPost, c.baidu.baseURL+"/task",
 		map[string]string{
 			"Authorization": "Bearer " + c.token,
 			"Content-Type":  "application/x-www-form-urlencoded",
-		}, strings.NewReader(body))
+		}, []byte(body))
 	if err != nil {
 		return "", err
 	}
@@ -224,11 +224,11 @@ func (c *Client) parseBaiduEnvelope(status int, body []byte, taskID string) (map
 
 func (c *Client) baiduQuery(ctx context.Context, taskID string) (*queryOutcome, error) {
 	form := url.Values{"task_id": {taskID}}
-	status, body, err := c.send(ctx, http.MethodPost, c.baidu.baseURL+"/task/query",
+	status, body, err := c.request(ctx, http.MethodPost, c.baidu.baseURL+"/task/query",
 		map[string]string{
 			"Authorization": "Bearer " + c.token,
 			"Content-Type":  "application/x-www-form-urlencoded",
-		}, strings.NewReader(form.Encode()))
+		}, []byte(form.Encode()))
 	if err != nil {
 		return nil, err
 	}

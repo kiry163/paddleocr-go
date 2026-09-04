@@ -20,6 +20,37 @@ read any provider-specific detail from.
 go get github.com/kiry163/paddleocr-go
 ```
 
+## Retries
+
+Idempotent requests — job status polls and result downloads — are retried
+automatically against transient failures, with exponential backoff:
+
+- retried on: transport errors, HTTP `429`, HTTP `>=500`; a `Retry-After`
+  header (when present) wins over the computed backoff and is capped at
+  `MaxBackoff`
+- not retried on: other 4xx, or HTTP 200 with a non-zero service error code
+  (business errors like bad parameters or quota)
+- a canceled context aborts retrying immediately
+- **job submissions are never retried automatically** — a retried submit can
+  create duplicate, billable OCR jobs. Call `Submit` again yourself if you
+  want to retry.
+
+Defaults (`DefaultRetryConfig()`): 3 attempts, backoff 200ms ×2 capped at 8s,
++10% jitter. Replace the policy with `WithRetry`, which is used verbatim —
+start from `DefaultRetryConfig()` and tweak, or pass `RetryConfig{MaxAttempts:
+1}` to disable retrying:
+
+```go
+client, err := paddleocr.NewClient(paddleocr.ProviderBaidu, token,
+	paddleocr.WithRetry(func() paddleocr.RetryConfig {
+		cfg := paddleocr.DefaultRetryConfig()
+		cfg.MaxAttempts = 5
+		cfg.InitialBackoff = 500 * time.Millisecond
+		return cfg
+	}()),
+)
+```
+
 ## Limits
 
 Local files submitted via `Submit` must be smaller than `MaxFileUploadSize`

@@ -116,6 +116,14 @@ func (j *Job) Wait(ctx context.Context, opts ...WaitOption) (*Result, error) {
 	}
 }
 
+// queryOutcome carries everything a single status poll learned about a job,
+// including the download URLs that appear once the job is done.
+type queryOutcome struct {
+	status      JobStatus
+	jsonURL     string // aistudio: resultUrl.jsonUrl; Baidu: parse_result_url
+	markdownURL string // aistudio: resultUrl.markdownUrl (informational); Baidu: markdown_url
+}
+
 func (c *Client) query(ctx context.Context, taskID string) (*queryOutcome, error) {
 	switch c.provider {
 	case ProviderPaddleOCR:
