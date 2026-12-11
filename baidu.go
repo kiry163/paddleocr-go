@@ -281,10 +281,23 @@ func (c *Client) baiduFetch(ctx context.Context, taskID string, oc *queryOutcome
 	var doc struct {
 		Pages []struct {
 			PageNum int `json:"page_num"`
+			Width   int `json:"width"`
+			Height  int `json:"height"`
 			Layouts []struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
+				LayoutID   string    `json:"layout_id"`
+				Type       string    `json:"type"`
+				Text       string    `json:"text"`
+				BBox       []float64 `json:"bbox"`
+				LayoutBBox []float64 `json:"layout_bbox"`
 			} `json:"layouts"`
+			Images []struct {
+				LayoutID string `json:"layout_id"`
+				DataURL  string `json:"data_url"`
+			} `json:"images"`
+			Tables []struct {
+				LayoutID string `json:"layout_id"`
+				Markdown string `json:"markdown"`
+			} `json:"tables"`
 		} `json:"pages"`
 	}
 	if err := json.Unmarshal(content, &doc); err != nil {
@@ -298,12 +311,40 @@ func (c *Client) baiduFetch(ctx context.Context, taskID string, oc *queryOutcome
 	}
 	for i := range doc.Pages {
 		p := doc.Pages[i]
-		page := Page{PageNum: p.PageNum}
+		page := Page{PageNum: p.PageNum, Width: p.Width, Height: p.Height}
+		imagesByLayout := make(map[string]string, len(p.Images))
+		for _, image := range p.Images {
+			if strings.TrimSpace(image.DataURL) != "" {
+				imagesByLayout[image.LayoutID] = image.DataURL
+			}
+		}
+		tablesByLayout := make(map[string]string, len(p.Tables))
+		for _, table := range p.Tables {
+			if strings.TrimSpace(table.Markdown) != "" {
+				tablesByLayout[table.LayoutID] = table.Markdown
+			}
+		}
 		for _, l := range p.Layouts {
-			page.Blocks = append(page.Blocks, Block{
-				Label:   BlockLabel(l.Type),
-				Content: l.Text,
-			})
+			label := BlockLabel(l.Type)
+			block := Block{
+				Label:    label,
+				Content:  l.Text,
+				LayoutID: l.LayoutID,
+			}
+			bbox := l.BBox
+			if len(bbox) != 4 {
+				bbox = l.LayoutBBox
+			}
+			if len(bbox) == 4 {
+				block.BBox = [4]float64{bbox[0], bbox[1], bbox[2], bbox[3]}
+			}
+			if imageURL := imagesByLayout[l.LayoutID]; imageURL != "" {
+				block.ImageURL = imageURL
+			}
+			if label == BlockLabelTable && block.Content == "" {
+				block.Content = tablesByLayout[l.LayoutID]
+			}
+			page.Blocks = append(page.Blocks, block)
 		}
 		result.Pages = append(result.Pages, page)
 	}

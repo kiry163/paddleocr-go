@@ -106,8 +106,8 @@ func main() {
 		}
 	}
 
-	// 3) The provider's original result JSON, for anything not in the
-	//    normalized view (image URLs, input images, table cells, ...).
+	// 3) The provider's original result JSON, for anything not covered by the
+	//    normalized view (input images, output images, extra provider fields).
 	fmt.Printf("%s", result.JSON)
 }
 ```
@@ -128,37 +128,40 @@ type Result struct {
 
 type Page struct {
 	PageNum int     // 0-based page index
+	Width   int     // provider page-image width in pixels (0 when unknown)
+	Height  int     // provider page-image height in pixels (0 when unknown)
 	Blocks  []Block // label + content, in reading order
 }
 
 type Block struct {
-	Label   BlockLabel // semantic type (text, doc_title, table, ...)
-	Content string     // text content (empty for non-text blocks)
+	Label    BlockLabel // semantic type (text, doc_title, table, ...)
+	Content  string     // text content (empty for non-text blocks)
+	BBox     [4]float64 // [x0,y0,x1,y1] in provider page-image pixels
+	LayoutID string     // provider layout id (Baidu); empty for PaddleOCR
+	ImageURL string     // cropped figure/chart image URL, when provided
 }
 ```
 
-Deliberately **not** wrapped into typed fields are things like markdown images,
-output images, input images or geometry — the two services shape these
-differently. They stay in `Result.JSON`, read them when you need them:
+Geometry and per-figure images are mirrored onto the blocks when the provider
+returns them; the raw `Result.JSON` remains the authoritative source for any
+provider-specific detail not covered here.
 
-- **`ProviderPaddleOCR`**: `Result.JSON` is the result JSONL converted to a
-  JSON array (one element per original line, verbatim). Each page's
-  `layoutParsingResults` element — `markdown.text`, `markdown.images`,
-  `outputImages`, `inputImage`, `prunedResult` — is inside it.
-- **`ProviderBaidu`**: `Result.JSON` is the content of `parse_result_url`,
-  verbatim (`file_name`, `file_id`, `pages[]` with `text`, `layouts`,
-  `tables`, `images`, `meta`).
+- **`ProviderPaddleOCR`**: block geometry comes from
+  `prunedResult.parsing_res_list[].block_bbox`; `ImageURL` comes from
+  `markdown.images` (keys look like
+  `imgs/img_in_image_box_x0_y0_x1_y1.jpg`) and is matched by label + bbox.
+- **`ProviderBaidu`**: `layout_id` comes from each layout; `ImageURL` comes from
+  the page's `images[]` (matched by `layout_id`); a table layout's empty text is
+  filled from `tables[].markdown` (matched by `layout_id`).
 
 ### Block adaptation
 
-`Page.Blocks` normalizes the two services' block views onto `Block{Label,
-Content}`:
+`Page.Blocks` normalizes the two services' block views onto `Block`:
 
 - paddleocr: from each page's `prunedResult.parsing_res_list`
-  (`block_label` / `block_content`).
-- Baidu: from each page's `layouts` (`type` → label, `text` → content).
-  Table/image layout entries usually carry no text — their content is left
-  empty; read `tables[]` / `images[]` from `Result.JSON` for the details.
+  (`block_label` / `block_content` / `block_bbox`).
+- Baidu: from each page's `layouts` (`type` → label, `text` → content,
+  `layout_id`), with table markdown from `tables[]`.
 
 Unknown labels pass through untouched (`BlockLabel` is a plain string type
 with convenience constants for the common vocabulary).

@@ -36,16 +36,21 @@ const (
 	BlockLabelVisionFootnote   BlockLabel = "vision_footnote"
 )
 
-// Block is a single parsed block of a page. Both services are reduced to the
-// two fields callers rely on: the semantic label and the text content. All
-// provider-specific detail (geometry, ids, image URLs, cell structures, ...)
-// stays available in the raw result JSON and is intentionally not mirrored
-// here.
+// Block is a single parsed block of a page. Label and Content are the
+// normalized text view; BBox/LayoutID/ImageURL mirror the provider details
+// callers need to locate and reference non-text content.
 type Block struct {
 	// Label is the semantic type of the block (see the BlockLabel constants).
 	Label BlockLabel `json:"block_label"`
 	// Content is the text content of the block. For non-text blocks (image,
-	// chart, ...) the services usually report no text; the content is then
-	// empty and can be read from the raw result JSON.
+	// chart, ...) the services usually report no text.
 	Content string `json:"block_content"`
+	// BBox is the provider page-image rectangle [x0,y0,x1,y1]; zero when the
+	// provider does not return geometry.
+	BBox [4]float64 `json:"bbox,omitempty"`
+	// LayoutID is the provider's layout id (Baidu); empty for PaddleOCR.
+	LayoutID string `json:"layout_id,omitempty"`
+	// ImageURL is the provider-rendered cropped image for an image/chart block.
+	// Empty when the provider returned no image for this block.
+	ImageURL string `json:"image_url,omitempty"`
 }

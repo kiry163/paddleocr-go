@@ -40,13 +40,16 @@ type Result struct {
 	JSON json.RawMessage
 }
 
-// Page is a single page of the result. It only carries the normalized
-// block-level content (see Block). All provider-specific page detail lives in
-// Result.JSON and is not mirrored here.
+// Page is a single page of the result. It carries the normalized block-level
+// view (see Block) plus the provider's page-image size when available.
 type Page struct {
 	// PageNum is the 0-based page index in document order. For Baidu it
 	// matches the service-reported page_num.
 	PageNum int
+	// Width/Height are the provider page-image dimensions in pixels; zero when
+	// the provider does not report them.
+	Width  int `json:"width,omitempty"`
+	Height int `json:"height,omitempty"`
 	// Blocks is the block-level view of the page in reading order.
 	Blocks []Block
 }

@@ -220,10 +220,10 @@ func TestBaiduWaitDoneResult(t *testing.T) {
 		t.Fatalf("page0 = %+v", p0)
 	}
 	want := []Block{
-		{Label: BlockLabel("title"), Content: "买卖合同"}, // "title" is the historical Baidu label; passes through
-		{Label: BlockLabelText, Content: "甲方与乙方"},
-		{Label: BlockLabelTable, Content: ""}, // content intentionally left empty; raw JSON has the markdown
-		{Label: BlockLabelImage, Content: ""},
+		{Label: BlockLabel("title"), Content: "买卖合同", LayoutID: "f-l-1"}, // "title" is the historical Baidu label; passes through
+		{Label: BlockLabelText, Content: "甲方与乙方", LayoutID: "f-l-2"},
+		{Label: BlockLabelTable, Content: "| 序号 | 名称 |", LayoutID: "f-l-3"}, // tables[].markdown fills the empty layout text
+		{Label: BlockLabelImage, Content: "", LayoutID: "f-l-4", ImageURL: "https://img/x.png"},
 	}
 	for i := range want {
 		if p0.Blocks[i] != want[i] {
@@ -232,7 +232,7 @@ func TestBaiduWaitDoneResult(t *testing.T) {
 	}
 	// page_num is honored, not the array index
 	if p1 := result.Pages[1]; p1.PageNum != 5 || len(p1.Blocks) != 1 ||
-		p1.Blocks[0] != (Block{Label: BlockLabelNumber, Content: "2024"}) {
+		p1.Blocks[0] != (Block{Label: BlockLabelNumber, Content: "2024", LayoutID: "f-l-9"}) {
 		t.Errorf("page1 = %+v", p1)
 	}
 }

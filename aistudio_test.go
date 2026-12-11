@@ -200,16 +200,17 @@ func TestAIStudioWaitResult(t *testing.T) {
 	var srv *httptest.Server
 
 	jsonl := `{"result":{"layoutParsingResults":[` +
-		`{"markdown":{"text":"# Page One\n","images":{"fig/1.png":"https://img/1.png"}},` +
+		`{"markdown":{"text":"# Page One\n","images":{"imgs/img_in_image_box_10_20_110_120.jpg":"https://img/1.png"}},` +
 		`"outputImages":{"p0":"https://img/2.png"},"inputImage":"https://in/0.jpg",` +
-		`"prunedResult":{"parsing_res_list":[{"block_label":"doc_title","block_content":"Page One"},` +
-		`{"block_label":"text","block_content":"hello world"}]}},` +
+		`"prunedResult":{"width":1000,"height":1400,"parsing_res_list":[{"block_label":"doc_title","block_content":"Page One","block_bbox":[10,10,500,80]},` +
+		`{"block_label":"text","block_content":"hello world","block_bbox":[10,100,500,200]},` +
+		`{"block_label":"image","block_content":"","block_bbox":[10,20,110,120]}]}},` +
 		`{"markdown":{"text":"| a | b |\n| - | - |\n","images":{}},` +
-		`"prunedResult":{"parsing_res_list":[{"block_label":"table","block_content":"| a | b |\n| - | - |"}]}}` +
+		`"prunedResult":{"width":1000,"height":1400,"parsing_res_list":[{"block_label":"table","block_content":"| a | b |\n| - | - |"}]}}` +
 		`]}}` + "\n" +
 		`{"result":{"layoutParsingResults":[` +
 		`{"markdown":{"text":"# Page Two\n","images":{}},` +
-		`"prunedResult":{"parsing_res_list":[{"block_label":"paragraph_title","block_content":"Intro"},` +
+		`"prunedResult":{"width":1000,"height":1400,"parsing_res_list":[{"block_label":"paragraph_title","block_content":"Intro"},` +
 		`{"block_label":"custom_future_label","block_content":"passthrough"}]}}` +
 		`]}}`
 
@@ -268,14 +269,17 @@ func TestAIStudioWaitResult(t *testing.T) {
 		t.Fatalf("pages = %d, want 3", len(result.Pages))
 	}
 	p0 := result.Pages[0]
-	if p0.PageNum != 0 || len(p0.Blocks) != 2 {
+	if p0.PageNum != 0 || p0.Width != 1000 || p0.Height != 1400 || len(p0.Blocks) != 3 {
 		t.Fatalf("page0 = %+v", p0)
 	}
-	if p0.Blocks[0] != (Block{Label: BlockLabelDocTitle, Content: "Page One"}) {
+	if p0.Blocks[0] != (Block{Label: BlockLabelDocTitle, Content: "Page One", BBox: [4]float64{10, 10, 500, 80}}) {
 		t.Errorf("page0.blocks[0] = %+v", p0.Blocks[0])
 	}
-	if p0.Blocks[1] != (Block{Label: BlockLabelText, Content: "hello world"}) {
+	if p0.Blocks[1] != (Block{Label: BlockLabelText, Content: "hello world", BBox: [4]float64{10, 100, 500, 200}}) {
 		t.Errorf("page0.blocks[1] = %+v", p0.Blocks[1])
+	}
+	if p0.Blocks[2] != (Block{Label: BlockLabelImage, BBox: [4]float64{10, 20, 110, 120}, ImageURL: "https://img/1.png"}) {
+		t.Errorf("page0.blocks[2] = %+v", p0.Blocks[2])
 	}
 	if len(result.Pages[1].Blocks) != 1 ||
 		result.Pages[1].Blocks[0] != (Block{Label: BlockLabelTable, Content: "| a | b |\n| - | - |"}) {

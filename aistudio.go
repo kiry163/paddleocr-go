@@ -10,8 +10,15 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 )
+
+// aiStudioImageKey matches the figure/image keys of markdown.images, e.g.
+// "imgs/img_in_chart_box_769_360_996_525.jpg". The numbers are the provider
+// page-image coordinates.
+var aiStudioImageKey = regexp.MustCompile(`img_in_(image|chart|table)_box_(\d+)_(\d+)_(\d+)_(\d+)\.`)
 
 // DefaultPaddleOCRJobURL is the jobs endpoint of the official PaddleOCR-VL
 // async API (ProviderPaddleOCR).
@@ -311,16 +318,22 @@ func (c *Client) aistudioFetch(ctx context.Context, taskID string, oc *queryOutc
 }
 
 // aistudioPageFromLPR normalizes one layoutParsingResults element (one page
-// of the aistudio JSONL) into a Page plus its raw markdown text.
+// of the aistudio JSONL) into a Page plus its raw markdown text. Geometry and
+// per-figure image URLs are mirrored onto the blocks so callers do not have to
+// parse the provider-specific raw JSON for them.
 func aistudioPageFromLPR(raw json.RawMessage, pageNum int) (Page, string) {
 	var lpr struct {
 		Markdown struct {
-			Text string `json:"text"`
+			Text   string            `json:"text"`
+			Images map[string]string `json:"images"`
 		} `json:"markdown"`
 		PrunedResult struct {
+			Width          int `json:"width"`
+			Height         int `json:"height"`
 			ParsingResList []struct {
-				Label   string `json:"block_label"`
-				Content string `json:"block_content"`
+				Label   string    `json:"block_label"`
+				Content string    `json:"block_content"`
+				BBox    []float64 `json:"block_bbox"`
 			} `json:"parsing_res_list"`
 		} `json:"prunedResult"`
 	}
@@ -328,12 +341,80 @@ func aistudioPageFromLPR(raw json.RawMessage, pageNum int) (Page, string) {
 	// Result.JSON is authoritative then.
 	_ = json.Unmarshal(raw, &lpr)
 
-	page := Page{PageNum: pageNum}
-	for _, b := range lpr.PrunedResult.ParsingResList {
-		page.Blocks = append(page.Blocks, Block{
-			Label:   BlockLabel(b.Label),
-			Content: b.Content,
-		})
+	page := Page{
+		PageNum: pageNum,
+		Width:   lpr.PrunedResult.Width,
+		Height:  lpr.PrunedResult.Height,
 	}
+	for _, b := range lpr.PrunedResult.ParsingResList {
+		block := Block{Label: BlockLabel(b.Label), Content: b.Content}
+		if len(b.BBox) == 4 {
+			block.BBox = [4]float64{b.BBox[0], b.BBox[1], b.BBox[2], b.BBox[3]}
+		}
+		page.Blocks = append(page.Blocks, block)
+	}
+	applyAIStudioImages(&page, lpr.Markdown.Images)
 	return page, lpr.Markdown.Text
+}
+
+// applyAIStudioImages attaches markdown.images URLs to the matching
+// image/chart/table blocks by label + bbox.
+func applyAIStudioImages(page *Page, images map[string]string) {
+	for key, imageURL := range images {
+		if strings.TrimSpace(imageURL) == "" {
+			continue
+		}
+		match := aiStudioImageKey.FindStringSubmatch(key)
+		if match == nil {
+			continue
+		}
+		label := BlockLabel(match[1])
+		bbox := [4]float64{
+			parseCoordinate(match[2]), parseCoordinate(match[3]),
+			parseCoordinate(match[4]), parseCoordinate(match[5]),
+		}
+		index := findBlockByLabelBBox(page.Blocks, label, bbox)
+		if index < 0 {
+			continue
+		}
+		if page.Blocks[index].ImageURL == "" {
+			page.Blocks[index].ImageURL = imageURL
+		}
+		if page.Blocks[index].BBox == ([4]float64{}) {
+			page.Blocks[index].BBox = bbox
+		}
+	}
+}
+
+func findBlockByLabelBBox(blocks []Block, label BlockLabel, bbox [4]float64) int {
+	for i := range blocks {
+		if blocks[i].Label == label && blocks[i].BBox == bbox {
+			return i
+		}
+	}
+	// Providers sometimes round coordinates; tolerate a small difference.
+	for i := range blocks {
+		if blocks[i].Label == label && nearBBox(blocks[i].BBox, bbox) {
+			return i
+		}
+	}
+	return -1
+}
+
+func nearBBox(a, b [4]float64) bool {
+	const tolerance = 2.0
+	for i := 0; i < 4; i++ {
+		if a[i] < b[i]-tolerance || a[i] > b[i]+tolerance {
+			return false
+		}
+	}
+	return true
+}
+
+func parseCoordinate(raw string) float64 {
+	value, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return 0
+	}
+	return value
 }
